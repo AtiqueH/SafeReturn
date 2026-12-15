@@ -341,3 +341,121 @@ function reportCard(report) {
     </article>`;
 }
 
+async function renderModeration() {
+  if (!["Moderator", "Admin"].includes(currentProfile.role)) return;
+  const { data, error } = await db
+    .from("missing_reports")
+    .select("*")
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    return;
+  }
+
+  view.innerHTML = data.map((report) => `
+    <article class="report-card">
+      <h3>${escapeHTML(report.missing_person_name)}</h3>
+      <p>Status: ${escapeHTML(report.status)}</p>
+      <p>Public: ${report.is_public ? "Yes" : "No"}</p>
+      <div class="actions">
+        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Missing" data-public="true">Mark Missing</button>
+        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Reunited" data-public="true">Mark Reunited</button>
+        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Closed" data-public="false">Close / Hide</button>
+        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="${escapeHTML(report.status)}" data-public="${!report.is_public}">${report.is_public ? "Hide" : "Restore"}</button>
+      </div>
+    </article>`).join("");
+}
+
+async function moderate(id, status, isPublic) {
+  if (!confirm("Apply this report update?")) return;
+  const { error } = await db.rpc("moderate_report", {
+    p_report_id: id,
+    p_status: status,
+    p_is_public: isPublic
+  });
+
+  if (error) {
+    message(error.message);
+    return;
+  }
+
+  message("Report updated.");
+  await renderModeration();
+}
+
+async function renderAdmin() {
+  if (currentProfile.role !== "Admin") return;
+  const { data, error } = await db
+    .from("profiles")
+    .select("id,email,full_name,role,is_active")
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    return;
+  }
+
+  view.innerHTML = data.map((user) => `
+    <article class="report-card">
+      <h3>${escapeHTML(user.full_name || "No name")}</h3>
+      <p>${escapeHTML(user.email)}</p>
+      <p>Role: ${escapeHTML(user.role)}</p>
+      <p>Active: ${user.is_active ? "Yes" : "No"}</p>
+      <div class="actions">
+        <select id="role-${escapeHTML(user.id)}">
+          <option value="User" ${user.role === "User" ? "selected" : ""}>User</option>
+          <option value="Moderator" ${user.role === "Moderator" ? "selected" : ""}>Moderator</option>
+          <option value="Admin" ${user.role === "Admin" ? "selected" : ""}>Admin</option>
+        </select>
+        <button data-action="save-user" data-id="${escapeHTML(user.id)}" data-active="${!user.is_active}">
+          ${user.is_active ? "Deactivate" : "Activate"}
+        </button>
+        <button class="primary" data-action="save-user" data-id="${escapeHTML(user.id)}" data-active="${user.is_active}">Save Role</button>
+      </div>
+    </article>`).join("");
+}
+
+async function saveUser(id, active) {
+  const roleElement = $(`role-${id}`);
+  if (!roleElement) return;
+  const role = roleElement.value;
+
+  if (id === currentUser.id) {
+    message("You cannot change your own account role or access.");
+    return;
+  }
+
+  if (!confirm(`Update this user's role to ${role} and active status to ${active}?`)) return;
+
+  const { error } = await db.rpc("admin_set_user_access", {
+    p_user_id: id,
+    p_new_role: role,
+    p_is_active: active
+  });
+
+  if (error) {
+    message(error.message);
+    return;
+  }
+
+  message("User updated successfully.");
+  await renderAdmin();
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+  })[character]);
+}
+
+function safeImageURL(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? escapeHTML(url.href) : "";
+  } catch {
+    return "";
+  }
+}
+
+initialize();
