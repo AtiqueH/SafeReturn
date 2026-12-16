@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; img-src 'self' https: data:;">
+  <title>SafeReturn</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <h1>SafeReturn</h1>
+      <p class="muted">A community platform for missing-person reports</p>
+      <div class="tabs">
+        <button id="login-tab" class="active" type="button">Login</button>
+        <button id="signup-tab" type="button">Sign Up</button>
+      </div>
+      <form id="auth-form">
+        <label for="auth-name" id="name-label" hidden>Full name</label>
+        <input id="auth-name" type="text" placeholder="Full name" hidden>
+        <label for="auth-email">Email address</label>
+        <input id="auth-email" type="email" placeholder="Email address" required>
+        <label for="auth-password">Password</label>
+        <input id="auth-password" type="password" placeholder="Password" required minlength="6">
+        <button type="submit" id="auth-submit" class="primary">Login</button>
+      </form>
+      <p id="auth-message" class="message" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <div id="app-screen" class="app-screen" hidden>
+    <aside class="sidebar">
+      <h2>SafeReturn</h2>
+      <nav id="navigation">
+        <button type="button" data-page="dashboard">Dashboard</button>
+        <button type="button" data-page="directory">Public Reports</button>
+        <button type="button" data-page="my-reports">My Reports</button>
+        <button type="button" data-page="submit">Submit Report</button>
+        <button type="button" data-page="moderation" data-role="staff" hidden>Moderation</button>
+        <button type="button" data-page="admin" data-role="admin" hidden>Admin Panel</button>
+      </nav>
+      <button id="logout-btn" class="logout" type="button">Logout</button>
+    </aside>
+    <main class="main-content">
+      <header class="topbar">
+        <h1 id="page-title">Dashboard</h1>
+        <span id="user-info"></span>
+      </header>
+      <section id="view"></section>
+      <p id="app-message" class="message" aria-live="polite"></p>
+    </main>
+  </div>
+</body>
+</html>
