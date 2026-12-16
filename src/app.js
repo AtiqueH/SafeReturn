@@ -1,3 +1,4 @@
+
 const { createClient } = window.supabase;
 
 let db;
@@ -17,60 +18,103 @@ async function initialize() {
   try {
     const config = await window.safeReturn.getConfig();
 
-    if (!config.url || !config.key) {
-      message("Supabase URL and Publishable Key are not configured. Configure them before signing in.", "auth-message");
+    if (!config || !config.url || !config.key) {
+      showSetup();
+      $("setup-form").addEventListener("submit", handleSetup);
       return;
     }
 
-    db = createClient(config.url, config.key);
+    await initializeApplication(config);
+  } catch (error) {
+    showSetup();
+    message(error.message, "setup-message");
+  }
+}
 
-    $("login-tab").addEventListener("click", () => setAuthMode("login"));
-    $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
-    $("auth-form").addEventListener("submit", handleAuth);
-    $("logout-btn").addEventListener("click", logout);
+function showSetup() {
+  $("setup-screen").hidden = false;
+  $("auth-screen").hidden = true;
+  $("app-screen").hidden = true;
+}
 
-    $("navigation").addEventListener("click", (event) => {
-      const button = event.target.closest("[data-page]");
-      if (button) openPage(button.dataset.page);
-    });
+async function handleSetup(event) {
+  event.preventDefault();
 
-    view.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-action]");
-      if (!button) return;
+  const url = $("setup-url").value.trim();
+  const key = $("setup-key").value.trim();
 
-      if (button.dataset.action === "moderate") {
-        await moderate(
-          button.dataset.id,
-          button.dataset.status,
-          button.dataset.public === "true"
-        );
-      }
+  message("Saving configuration...", "setup-message");
 
-      if (button.dataset.action === "save-user") {
-        await saveUser(button.dataset.id, button.dataset.active === "true");
-      }
-    });
+  try {
+    const parsedURL = new URL(url);
 
-    const { data, error } = await db.auth.getSession();
-    if (error) throw error;
-
-    if (data.session) {
-      currentUser = data.session.user;
-      await loadProfile();
-    } else {
-      showAuth();
+    if (parsedURL.protocol !== "https:") {
+      throw new Error("Please enter a valid HTTPS Supabase Project URL.");
     }
 
-    db.auth.onAuthStateChange((_event, session) => {
-      if (!session) {
-        currentUser = null;
-        currentProfile = null;
-        showAuth();
-      }
-    });
+    if (!key) {
+      throw new Error("Please enter your Supabase Publishable Key.");
+    }
+
+    await window.safeReturn.saveConfig({ url, key });
+
+    $("setup-key").value = "";
+
+    message("Configuration saved successfully.", "setup-message");
+
+    await initializeApplication({ url, key });
   } catch (error) {
-    message(error.message, "auth-message");
+    message(error.message, "setup-message");
   }
+}
+
+async function initializeApplication(config) {
+  db = createClient(config.url, config.key);
+
+  $("login-tab").addEventListener("click", () => setAuthMode("login"));
+  $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
+  $("auth-form").addEventListener("submit", handleAuth);
+  $("logout-btn").addEventListener("click", logout);
+
+  $("navigation").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-page]");
+    if (button) openPage(button.dataset.page);
+  });
+
+  view.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+
+    if (button.dataset.action === "moderate") {
+      await moderate(
+        button.dataset.id,
+        button.dataset.status,
+        button.dataset.public === "true"
+      );
+    }
+
+    if (button.dataset.action === "save-user") {
+      await saveUser(button.dataset.id, button.dataset.active === "true");
+    }
+  });
+
+  const { data, error } = await db.auth.getSession();
+  if (error) throw error;
+
+  if (data.session) {
+    currentUser = data.session.user;
+    await loadProfile();
+  } else {
+    showAuth();
+  }
+
+  db.auth.onAuthStateChange((_event, session) => {
+    if (!session) {
+      currentUser = null;
+      currentProfile = null;
+      showAuth();
+    }
+  });
 }
 
 function setAuthMode(mode) {
@@ -101,6 +145,7 @@ async function handleAuth(event) {
         password,
         options: { data: { full_name: fullName } }
       });
+
       if (error) throw error;
 
       if (data.session) {
@@ -145,13 +190,16 @@ async function loadProfile() {
 }
 
 function showAuth() {
+  $("setup-screen").hidden = true;
   $("auth-screen").hidden = false;
   $("app-screen").hidden = true;
 }
 
 function showApp() {
+  $("setup-screen").hidden = true;
   $("auth-screen").hidden = true;
   $("app-screen").hidden = false;
+
   $("user-info").textContent =
     `${currentProfile.full_name || currentUser.email} (${currentProfile.role})`;
 
@@ -186,6 +234,7 @@ function openPage(page) {
   if (page === "admin" && currentProfile.role !== "Admin") return;
 
   $("page-title").textContent = pages[page][0];
+
   document.querySelectorAll("#navigation button").forEach((button) => {
     button.classList.toggle("active", button.dataset.page === page);
   });
@@ -293,6 +342,7 @@ async function submitReport(event) {
 
 async function renderDirectory() {
   view.innerHTML = `<div class="panel">Loading public reports...</div>`;
+
   const { data, error } = await db
     .from("missing_reports")
     .select("*")
@@ -328,6 +378,7 @@ async function renderMyReports() {
 
 function reportCard(report) {
   const photo = report.photo_url ? safeImageURL(report.photo_url) : "";
+
   return `
     <article class="report-card">
       <h3>${escapeHTML(report.missing_person_name)}</h3>
@@ -343,6 +394,7 @@ function reportCard(report) {
 
 async function renderModeration() {
   if (!["Moderator", "Admin"].includes(currentProfile.role)) return;
+
   const { data, error } = await db
     .from("missing_reports")
     .select("*")
@@ -369,6 +421,7 @@ async function renderModeration() {
 
 async function moderate(id, status, isPublic) {
   if (!confirm("Apply this report update?")) return;
+
   const { error } = await db.rpc("moderate_report", {
     p_report_id: id,
     p_status: status,
@@ -386,6 +439,7 @@ async function moderate(id, status, isPublic) {
 
 async function renderAdmin() {
   if (currentProfile.role !== "Admin") return;
+
   const { data, error } = await db
     .from("profiles")
     .select("id,email,full_name,role,is_active")
@@ -419,6 +473,7 @@ async function renderAdmin() {
 async function saveUser(id, active) {
   const roleElement = $(`role-${id}`);
   if (!roleElement) return;
+
   const role = roleElement.value;
 
   if (id === currentUser.id) {

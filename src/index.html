@@ -10,6 +10,38 @@
   <script defer src="app.js"></script>
 </head>
 <body>
+
+  <div id="setup-screen" class="auth-screen" hidden>
+    <div class="auth-card">
+      <h1>SafeReturn Setup</h1>
+      <p class="muted">Connect your Supabase project to continue.</p>
+
+      <form id="setup-form">
+        <label for="setup-url">Supabase Project URL</label>
+        <input
+          id="setup-url"
+          type="url"
+          placeholder="https://your-project.supabase.co"
+          required
+        >
+
+        <label for="setup-key">Supabase Publishable Key</label>
+        <input
+          id="setup-key"
+          type="password"
+          placeholder="Enter your publishable key"
+          required
+        >
+
+        <button type="submit" id="setup-submit" class="primary">
+          Save Configuration
+        </button>
+      </form>
+
+      <p id="setup-message" class="message" aria-live="polite"></p>
+    </div>
+  </div>
+
   <div id="auth-screen" class="auth-screen">
     <div class="auth-card">
       <h1>SafeReturn</h1>
