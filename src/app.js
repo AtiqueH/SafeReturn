@@ -5,6 +5,9 @@ let db;
 let currentUser = null;
 let currentProfile = null;
 let authMode = "login";
+let authCallbackRegistered = false;
+
+const AUTH_CALLBACK_URL = "safereturn://auth/callback";
 
 const $ = (id) => document.getElementById(id);
 const view = $("view");
@@ -69,7 +72,16 @@ async function handleSetup(event) {
 }
 
 async function initializeApplication(config) {
-  db = createClient(config.url, config.key);
+  db = createClient(config.url, config.key, {
+    auth: {
+      flowType: "pkce",
+      detectSessionInUrl: false,
+      persistSession: true,
+      autoRefreshToken: true
+    }
+  });
+
+  createAuthExtras();
 
   $("login-tab").addEventListener("click", () => setAuthMode("login"));
   $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
@@ -98,6 +110,26 @@ async function initializeApplication(config) {
     }
   });
 
+  if (!authCallbackRegistered && window.safeReturn.onAuthCallback) {
+    window.safeReturn.onAuthCallback(async (callbackURL) => {
+      await handleAuthCallback(callbackURL);
+    });
+
+    authCallbackRegistered = true;
+  }
+
+  db.auth.onAuthStateChange((event) => {
+    if (event === "PASSWORD_RECOVERY") {
+      showPasswordReset();
+    }
+
+    if (event === "SIGNED_OUT") {
+      currentUser = null;
+      currentProfile = null;
+      showAuth();
+    }
+  });
+
   const { data, error } = await db.auth.getSession();
   if (error) throw error;
 
@@ -107,15 +139,246 @@ async function initializeApplication(config) {
   } else {
     showAuth();
   }
-
-  db.auth.onAuthStateChange((_event, session) => {
-    if (!session) {
-      currentUser = null;
-      currentProfile = null;
-      showAuth();
-    }
-  });
 }
+
+/* =========================================
+   AUTHENTICATION EXTRA UI
+========================================= */
+
+function createAuthExtras() {
+  const authScreen = $("auth-screen");
+
+  if (!authScreen || $("auth-extra-area")) return;
+
+  const area = document.createElement("div");
+  area.id = "auth-extra-area";
+
+  area.innerHTML = `
+    <div id="forgot-password-area">
+      <button type="button" id="forgot-password-btn">
+        Forgot Password?
+      </button>
+    </div>
+
+    <form id="forgot-password-form" class="panel" hidden>
+      <h3>Reset Your Password</h3>
+      <p>Enter your registered email address. We will send you a password reset link.</p>
+
+      <label for="recovery-email">Email Address</label>
+      <input id="recovery-email" type="email" required>
+
+      <button class="primary" type="submit">
+        Send Reset Email
+      </button>
+
+      <button type="button" id="cancel-forgot-password">
+        Back to Login
+      </button>
+
+      <p id="recovery-message"></p>
+    </form>
+
+    <form id="password-reset-form" class="panel" hidden>
+      <h3>Create New Password</h3>
+
+      <label for="new-password">New Password</label>
+      <input
+        id="new-password"
+        type="password"
+        minlength="8"
+        required
+        autocomplete="new-password"
+      >
+
+      <label for="confirm-new-password">Confirm New Password</label>
+      <input
+        id="confirm-new-password"
+        type="password"
+        minlength="8"
+        required
+        autocomplete="new-password"
+      >
+
+      <button class="primary" type="submit">
+        Update Password
+      </button>
+
+      <p id="password-reset-message"></p>
+    </form>
+  `;
+
+  authScreen.appendChild(area);
+
+  $("forgot-password-btn").addEventListener("click", () => {
+    $("auth-form").hidden = true;
+    $("login-tab").hidden = true;
+    $("signup-tab").hidden = true;
+    $("forgot-password-area").hidden = true;
+    $("forgot-password-form").hidden = false;
+    $("recovery-message").textContent = "";
+  });
+
+  $("cancel-forgot-password").addEventListener("click", showAuth);
+
+  $("forgot-password-form").addEventListener(
+    "submit",
+    handleForgotPassword
+  );
+
+  $("password-reset-form").addEventListener(
+    "submit",
+    handlePasswordReset
+  );
+}
+
+async function handleForgotPassword(event) {
+  event.preventDefault();
+
+  const email = $("recovery-email").value.trim();
+  const output = $("recovery-message");
+
+  output.textContent = "Sending reset email...";
+
+  try {
+    const { error } = await db.auth.resetPasswordForEmail(email, {
+      redirectTo: AUTH_CALLBACK_URL
+    });
+
+    if (error) throw error;
+
+    output.textContent =
+      "If the account exists, a password reset email has been sent. Check your inbox.";
+  } catch (error) {
+    output.textContent = error.message;
+  }
+}
+
+async function handlePasswordReset(event) {
+  event.preventDefault();
+
+  const password = $("new-password").value;
+  const confirmPassword = $("confirm-new-password").value;
+  const output = $("password-reset-message");
+
+  if (password.length < 8) {
+    output.textContent = "Password must be at least 8 characters.";
+    return;
+  }
+
+  if (password !== confirmPassword) {
+    output.textContent = "Passwords do not match.";
+    return;
+  }
+
+  output.textContent = "Updating password...";
+
+  try {
+    const { error } = await db.auth.updateUser({
+      password
+    });
+
+    if (error) throw error;
+
+    output.textContent = "Password updated successfully.";
+
+    await db.auth.signOut();
+
+    $("password-reset-form").hidden = true;
+    showAuth();
+
+    message("Your password has been updated. Please login with your new password.", "auth-message");
+  } catch (error) {
+    output.textContent = error.message;
+  }
+}
+
+/* =========================================
+   ELECTRON AUTH CALLBACK
+========================================= */
+
+async function handleAuthCallback(callbackURL) {
+  try {
+    const url = new URL(callbackURL);
+
+    if (
+      url.protocol !== "safereturn:" ||
+      url.hostname !== "auth" ||
+      url.pathname !== "/callback"
+    ) {
+      throw new Error("Invalid authentication callback URL.");
+    }
+
+    const params = new URLSearchParams(url.search);
+    const hashParams = new URLSearchParams(url.hash.slice(1));
+
+    const errorDescription =
+      params.get("error_description") ||
+      hashParams.get("error_description");
+
+    if (errorDescription) {
+      showAuth();
+      message(
+        decodeURIComponent(errorDescription.replace(/\+/g, " ")),
+        "auth-message"
+      );
+      return;
+    }
+
+    const code = params.get("code");
+    const recoveryType =
+      params.get("type") || hashParams.get("type");
+
+    if (!code) {
+      throw new Error(
+        "Authentication code was not found. Please request a new email link."
+      );
+    }
+
+    const { data, error } = await db.auth.exchangeCodeForSession(code);
+
+    if (error) throw error;
+
+    if (!data.session) {
+      throw new Error("Could not establish an authentication session.");
+    }
+
+    currentUser = data.session.user;
+
+    if (recoveryType === "recovery") {
+      showPasswordReset();
+      return;
+    }
+
+    await loadProfile();
+
+    message(
+      "Email confirmed successfully. You can now use SafeReturn."
+    );
+  } catch (error) {
+    showAuth();
+    message(error.message, "auth-message");
+  }
+}
+
+function showPasswordReset() {
+  $("setup-screen").hidden = true;
+  $("app-screen").hidden = true;
+  $("auth-screen").hidden = false;
+
+  $("auth-form").hidden = true;
+  $("login-tab").hidden = true;
+  $("signup-tab").hidden = true;
+
+  $("forgot-password-area").hidden = true;
+  $("forgot-password-form").hidden = true;
+  $("password-reset-form").hidden = false;
+
+  $("password-reset-message").textContent = "";
+}
+
+/* =========================================
+   LOGIN / SIGNUP
+========================================= */
 
 function setAuthMode(mode) {
   authMode = mode;
@@ -127,6 +390,7 @@ function setAuthMode(mode) {
   $("name-label").hidden = !signup;
   $("auth-name").required = signup;
   $("auth-submit").textContent = signup ? "Create Account" : "Login";
+
   message("", "auth-message");
 }
 
@@ -143,7 +407,12 @@ async function handleAuth(event) {
       const { data, error } = await db.auth.signUp({
         email,
         password,
-        options: { data: { full_name: fullName } }
+        options: {
+          data: {
+            full_name: fullName
+          },
+          emailRedirectTo: AUTH_CALLBACK_URL
+        }
       });
 
       if (error) throw error;
@@ -152,11 +421,19 @@ async function handleAuth(event) {
         currentUser = data.user;
         await loadProfile();
       } else {
-        message("Account created. Check your email to confirm your account.", "auth-message");
+        message(
+          "Account created. Check your email and confirm your account using the SafeReturn app.",
+          "auth-message"
+        );
       }
     } else {
-      const { data, error } = await db.auth.signInWithPassword({ email, password });
+      const { data, error } = await db.auth.signInWithPassword({
+        email,
+        password
+      });
+
       if (error) throw error;
+
       currentUser = data.user;
       await loadProfile();
     }
@@ -181,7 +458,10 @@ async function loadProfile() {
 
   if (!currentProfile.is_active) {
     await db.auth.signOut();
-    message("Your account is inactive. Contact an administrator.", "auth-message");
+    message(
+      "Your account is inactive. Contact an administrator.",
+      "auth-message"
+    );
     return;
   }
 
@@ -193,6 +473,16 @@ function showAuth() {
   $("setup-screen").hidden = true;
   $("auth-screen").hidden = false;
   $("app-screen").hidden = true;
+
+  $("auth-form").hidden = false;
+  $("login-tab").hidden = false;
+  $("signup-tab").hidden = false;
+
+  $("forgot-password-area").hidden = false;
+  $("forgot-password-form").hidden = true;
+  $("password-reset-form").hidden = true;
+
+  setAuthMode("login");
 }
 
 function showApp() {
@@ -212,6 +502,10 @@ function showApp() {
   });
 }
 
+/* =========================================
+   LOGOUT / NAVIGATION
+========================================= */
+
 async function logout() {
   await db.auth.signOut();
   currentUser = null;
@@ -230,7 +524,12 @@ function openPage(page) {
   };
 
   if (!pages[page]) return;
-  if (page === "moderation" && !["Moderator", "Admin"].includes(currentProfile.role)) return;
+
+  if (
+    page === "moderation" &&
+    !["Moderator", "Admin"].includes(currentProfile.role)
+  ) return;
+
   if (page === "admin" && currentProfile.role !== "Admin") return;
 
   $("page-title").textContent = pages[page][0];
@@ -251,40 +550,66 @@ function renderDashboard() {
       <p>Browse public reports or submit a new report.</p>
     </div>
     <div class="grid">
-      <div class="stat-card"><h3>Public Reports</h3><p>Browse available reports.</p></div>
-      <div class="stat-card"><h3>My Reports</h3><p>Track reports you submitted.</p></div>
+      <div class="stat-card">
+        <h3>Public Reports</h3>
+        <p>Browse available reports.</p>
+      </div>
+      <div class="stat-card">
+        <h3>My Reports</h3>
+        <p>Track reports you submitted.</p>
+      </div>
     </div>`;
 }
+
+/* =========================================
+   REPORT SUBMISSION
+========================================= */
 
 function renderSubmitForm() {
   view.innerHTML = `
     <form id="report-form" class="panel">
       <h2>Missing Person Information</h2>
+
       <label>Missing person's name</label>
       <input name="missing_person_name" required>
+
       <label>Age</label>
       <input name="age" type="number" min="0">
+
       <label>Gender</label>
       <select name="gender">
-        <option value="">Select</option><option>Male</option><option>Female</option>
-        <option>Other</option><option>Unknown</option>
+        <option value="">Select</option>
+        <option>Male</option>
+        <option>Female</option>
+        <option>Other</option>
+        <option>Unknown</option>
       </select>
+
       <label>Last seen date</label>
       <input name="last_seen_date" type="date" required>
+
       <label>Last seen location</label>
       <input name="last_seen_location" required>
+
       <label>Description</label>
       <textarea name="description" required></textarea>
+
       <label>Photo URL (optional)</label>
       <input name="photo_url" type="url">
+
       <hr>
+
       <h2>Submitter Contact (Private)</h2>
+
       <label>Contact name</label>
       <input name="contact_name" required>
+
       <label>Phone number</label>
       <input name="phone" type="tel" required>
+
       <label>GD reference (optional)</label>
       <input name="gd_reference">
+
       <button class="primary" type="submit">Submit Report</button>
     </form>`;
 
@@ -293,11 +618,15 @@ function renderSubmitForm() {
 
 async function submitReport(event) {
   event.preventDefault();
+
   const form = new FormData(event.target);
-  const value = (name) => form.get(name)?.toString().trim() || null;
+  const value = (name) =>
+    form.get(name)?.toString().trim() || null;
+
   message("Submitting report...");
 
   try {
+
     const report = {
       created_by: currentUser.id,
       missing_person_name: value("missing_person_name"),
@@ -306,10 +635,9 @@ async function submitReport(event) {
       last_seen_date: value("last_seen_date"),
       last_seen_location: value("last_seen_location"),
       description: value("description"),
-      photo_url: value("photo_url"),
-      status: "Missing",
-      is_public: true
+      photo_url: value("photo_url")
     };
+
 
     const { data, error } = await db
       .from("missing_reports")
@@ -329,7 +657,9 @@ async function submitReport(event) {
       });
 
     if (contactError) {
-      message("Report was created, but private contact details were not saved. Contact support.");
+      message(
+        "Report was created, but private contact details were not saved. Contact support."
+      );
       return;
     }
 
@@ -340,8 +670,14 @@ async function submitReport(event) {
   }
 }
 
+/* =========================================
+   PUBLIC REPORT DIRECTORY
+========================================= */
+
 async function renderDirectory() {
-  view.innerHTML = `<div class="panel">Loading public reports...</div>`;
+  view.innerHTML = `
+    <div class="panel">Loading public reports...</div>
+  `;
 
   const { data, error } = await db
     .from("missing_reports")
@@ -350,7 +686,9 @@ async function renderDirectory() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    view.innerHTML = `
+      <div class="panel">${escapeHTML(error.message)}</div>
+    `;
     return;
   }
 
@@ -367,7 +705,9 @@ async function renderMyReports() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    view.innerHTML = `
+      <div class="panel">${escapeHTML(error.message)}</div>
+    `;
     return;
   }
 
@@ -377,7 +717,9 @@ async function renderMyReports() {
 }
 
 function reportCard(report) {
-  const photo = report.photo_url ? safeImageURL(report.photo_url) : "";
+  const photo = report.photo_url
+    ? safeImageURL(report.photo_url)
+    : "";
 
   return `
     <article class="report-card">
@@ -392,6 +734,10 @@ function reportCard(report) {
     </article>`;
 }
 
+/* =========================================
+   MODERATION
+========================================= */
+
 async function renderModeration() {
   if (!["Moderator", "Admin"].includes(currentProfile.role)) return;
 
@@ -401,7 +747,9 @@ async function renderModeration() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    view.innerHTML = `
+      <div class="panel">${escapeHTML(error.message)}</div>
+    `;
     return;
   }
 
@@ -410,13 +758,38 @@ async function renderModeration() {
       <h3>${escapeHTML(report.missing_person_name)}</h3>
       <p>Status: ${escapeHTML(report.status)}</p>
       <p>Public: ${report.is_public ? "Yes" : "No"}</p>
+
       <div class="actions">
-        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Missing" data-public="true">Mark Missing</button>
-        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Reunited" data-public="true">Mark Reunited</button>
-        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="Closed" data-public="false">Close / Hide</button>
-        <button data-action="moderate" data-id="${escapeHTML(report.id)}" data-status="${escapeHTML(report.status)}" data-public="${!report.is_public}">${report.is_public ? "Hide" : "Restore"}</button>
+        <button
+          data-action="moderate"
+          data-id="${escapeHTML(report.id)}"
+          data-status="Missing"
+          data-public="true"
+        >Mark Missing</button>
+
+        <button
+          data-action="moderate"
+          data-id="${escapeHTML(report.id)}"
+          data-status="Reunited"
+          data-public="true"
+        >Mark Reunited</button>
+
+        <button
+          data-action="moderate"
+          data-id="${escapeHTML(report.id)}"
+          data-status="Closed"
+          data-public="false"
+        >Close / Hide</button>
+
+        <button
+          data-action="moderate"
+          data-id="${escapeHTML(report.id)}"
+          data-status="${escapeHTML(report.status)}"
+          data-public="${!report.is_public}"
+        >${report.is_public ? "Hide" : "Restore"}</button>
       </div>
-    </article>`).join("");
+    </article>
+  `).join("");
 }
 
 async function moderate(id, status, isPublic) {
@@ -437,6 +810,10 @@ async function moderate(id, status, isPublic) {
   await renderModeration();
 }
 
+/* =========================================
+   ADMIN PANEL
+========================================= */
+
 async function renderAdmin() {
   if (currentProfile.role !== "Admin") return;
 
@@ -446,7 +823,9 @@ async function renderAdmin() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    view.innerHTML = `<div class="panel">${escapeHTML(error.message)}</div>`;
+    view.innerHTML = `
+      <div class="panel">${escapeHTML(error.message)}</div>
+    `;
     return;
   }
 
@@ -456,18 +835,31 @@ async function renderAdmin() {
       <p>${escapeHTML(user.email)}</p>
       <p>Role: ${escapeHTML(user.role)}</p>
       <p>Active: ${user.is_active ? "Yes" : "No"}</p>
+
       <div class="actions">
         <select id="role-${escapeHTML(user.id)}">
           <option value="User" ${user.role === "User" ? "selected" : ""}>User</option>
           <option value="Moderator" ${user.role === "Moderator" ? "selected" : ""}>Moderator</option>
           <option value="Admin" ${user.role === "Admin" ? "selected" : ""}>Admin</option>
         </select>
-        <button data-action="save-user" data-id="${escapeHTML(user.id)}" data-active="${!user.is_active}">
+
+        <button
+          data-action="save-user"
+          data-id="${escapeHTML(user.id)}"
+          data-active="${!user.is_active}"
+        >
           ${user.is_active ? "Deactivate" : "Activate"}
         </button>
-        <button class="primary" data-action="save-user" data-id="${escapeHTML(user.id)}" data-active="${user.is_active}">Save Role</button>
+
+        <button
+          class="primary"
+          data-action="save-user"
+          data-id="${escapeHTML(user.id)}"
+          data-active="${user.is_active}"
+        >Save Role</button>
       </div>
-    </article>`).join("");
+    </article>
+  `).join("");
 }
 
 async function saveUser(id, active) {
@@ -481,7 +873,11 @@ async function saveUser(id, active) {
     return;
   }
 
-  if (!confirm(`Update this user's role to ${role} and active status to ${active}?`)) return;
+  if (
+    !confirm(
+      `Update this user's role to ${role} and active status to ${active}?`
+    )
+  ) return;
 
   const { error } = await db.rpc("admin_set_user_access", {
     p_user_id: id,
@@ -498,16 +894,27 @@ async function saveUser(id, active) {
   await renderAdmin();
 }
 
+/* =========================================
+   SECURITY HELPERS
+========================================= */
+
 function escapeHTML(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
   })[character]);
 }
 
 function safeImageURL(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" ? escapeHTML(url.href) : "";
+
+    return url.protocol === "https:"
+      ? escapeHTML(url.href)
+      : "";
   } catch {
     return "";
   }
